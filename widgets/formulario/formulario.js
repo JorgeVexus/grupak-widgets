@@ -11,10 +11,8 @@
         ? (isDirectFile ? "." : "widgets/formulario")
         : "https://grupak-widgets.pages.dev/widgets/formulario";
 
-    var WEBHOOK_URL = "https://infinity-mind.app.n8n.cloud/webhook/grupak-landing-consent";
-    var WEBHOOK_SOURCE = "landing-grupak-whatsapp";
-    var WEBHOOK_CAMPAIGN_ID = "grupak-sitio-web";
-    var WEBHOOK_CAMPAIGN_NAME = "Formulario sitio web Grupak";
+    var WEBHOOK_URL = "https://grupak-forms-api.jorge-1d8.workers.dev/api/submissions";
+    var ASSET_VERSION = "20261130-v1";
     var isEnglish = false;
     var WHATSAPP_CONSENT_TEXT = "Acepto recibir mensajes de WhatsApp de Grupak relacionados con mi solicitud de cotización y entiendo que puedo solicitar dejar de recibirlos.";
     var WHATSAPP_CONSENT_TEXT_EN = "I agree to receive WhatsApp messages from Grupak regarding my quote request and understand I can opt out at any time.";
@@ -182,7 +180,7 @@
             }
 
             var templateFile = isEnglish ? "formulario-en.html" : "formulario.html";
-            fetch(baseURL + "/" + templateFile)
+            fetch(baseURL + "/" + templateFile + "?v=" + ASSET_VERSION)
                 .then(function (res) {
                     if (!res.ok) throw new Error("Error loading Formulario widget HTML");
                     return res.text();
@@ -497,50 +495,11 @@
     }
 
     function buildPayload(form) {
-        var formType = form.getAttribute("data-gpk-form");
-        var isProveedor = formType === "proveedor";
-
-        var nombreCompleto = (fieldValue(form, "nombre") + " " + fieldValue(form, "apellido")).trim();
-        var empresa = isProveedor ? fieldValue(form, "nombre_empresa") : fieldValue(form, "empresa");
-        var producto = isProveedor ? "" : fieldValue(form, "producto_interes_nombre");
-
-        var cantidadField = form.querySelector('[name$="_toneladas"], [name$="_tiraje"]');
-        var comentariosField = isProveedor
-            ? form.querySelector('[name="comentarios"]')
-            : form.querySelector('[name$="_comentarios"]');
-        var comentariosTexto = comentariosField ? comentariosField.value.trim() : "";
-
-        var isTrabajo = formType === "trabajo";
-
-        if (isProveedor) {
-            var contexto = [];
-            var categoria = fieldValue(form, "categoria");
-            var especialidad = fieldValue(form, "especialidad");
-            if (categoria) contexto.push("Categoría: " + categoria);
-            if (especialidad) contexto.push("Especialidad: " + especialidad);
-            if (contexto.length) {
-                comentariosTexto = contexto.join(" | ") + (comentariosTexto ? " — " + comentariosTexto : "");
-            }
-        }
-
-        var consentCheckbox = form.querySelector("[data-gpk-consent-whatsapp]");
+        var formType = form.getAttribute("data-gpk-form") || "";
         var params = new URLSearchParams(window.location.search);
-
         var payload = {
-            source: WEBHOOK_SOURCE,
-            campaign_id: WEBHOOK_CAMPAIGN_ID,
-            campaign_name: WEBHOOK_CAMPAIGN_NAME,
-            nombre: nombreCompleto,
-            empresa: empresa,
-            telefono: fieldValue(form, "telefono_principal"),
-            correo: fieldValue(form, "correo_principal"),
-            producto: producto,
-            cantidad: cantidadField ? cantidadField.value.trim() : "",
-            ciudad: "",
-            medidas: "",
-            comentarios: comentariosTexto,
-            consent_whatsapp: !!(consentCheckbox && consentCheckbox.checked),
-            consent_text: isEnglish ? WHATSAPP_CONSENT_TEXT_EN : WHATSAPP_CONSENT_TEXT,
+            form_type: formType,
+            lang: isEnglish ? "en" : "es",
             landing_url: window.location.href,
             referrer_url: document.referrer || "",
             utm_source: params.get("utm_source") || "",
@@ -550,17 +509,24 @@
             utm_term: params.get("utm_term") || ""
         };
 
-        if (isTrabajo) {
-            var ubicacion = fieldValue(form, "ubicacion_interes");
-            var area = fieldValue(form, "area_interes");
-            payload.nombre = fieldValue(form, "nombre_completo");
-            payload.empresa = "";
-            payload.producto = "Bolsa de trabajo - " + (area || "General");
-            payload.ciudad = ubicacion;
-            payload.medidas = area;
-            payload.comentarios = ubicacion ? ("Ubicación: " + ubicacion + (area ? " | Área: " + area : "")) : area;
-            payload.consent_whatsapp = false;
-        }
+        var elements = form.querySelectorAll("input, select, textarea");
+        elements.forEach(function (el) {
+            if (!el.name || el.disabled || el.type === "file" || el.type === "submit" || el.type === "button") return;
+            if (el.type === "radio") {
+                if (el.checked) payload[el.name] = el.value.trim();
+                return;
+            }
+            if (el.type === "checkbox") {
+                payload[el.name] = el.checked ? (el.value && el.value !== "on" ? el.value : true) : false;
+                return;
+            }
+            var val = el.value.trim();
+            if (val !== "") payload[el.name] = val;
+        });
+
+        var consentCheckbox = form.querySelector("[data-gpk-consent-whatsapp]");
+        payload.consent_whatsapp = !!(consentCheckbox && consentCheckbox.checked);
+        payload.consent_text = isEnglish ? WHATSAPP_CONSENT_TEXT_EN : WHATSAPP_CONSENT_TEXT;
 
         Object.keys(payload).forEach(function (key) {
             if (payload[key] === "") delete payload[key];
@@ -580,8 +546,8 @@
                 ? "Thank you. Your information was sent successfully. Our team will contact you very soon."
                 : "Gracias. Tu información fue enviada correctamente. Nuestro equipo te contactará muy pronto.";
             var errorMsg = isEnglish
-                ? "There was a problem sending the form. Please try again."
-                : "Hubo un problema al enviar el formulario. Por favor inténtalo de nuevo.";
+                ? "There was a problem processing your request. Please try again."
+                : "Hubo un problema al procesar y enviar tu solicitud. Por favor inténtalo de nuevo.";
             var netErrorMsg = isEnglish
                 ? "Could not connect to the server. Check your connection and try again."
                 : "No se pudo conectar con el servidor. Revisa tu conexión e inténtalo de nuevo.";
@@ -591,6 +557,11 @@
                 form.reset();
                 resetDynamicState(form);
                 showStatus(status, "ok", successMsg);
+                return;
+            }
+
+            if (form.getAttribute("data-gpk-form") === "contacto" && !form.querySelector('input[name="producto_interes"]:checked')) {
+                showStatus(status, "error", isEnglish ? "Please select a product of interest." : "Por favor selecciona un producto de interés.");
                 return;
             }
 
@@ -615,56 +586,54 @@
                 button.textContent = label;
             }
 
-            if (form.querySelector('input[type="file"]')) {
+            function handleResponse(res) {
+                return res.json().catch(function () { return {}; }).then(function (data) {
+                    if (res.ok && data && data.ok === true && data.email_sent !== false) {
+                        applyStatus("ok", successMsg);
+                        return;
+                    }
+                    var serverErr = (data && data.error) ? data.error : errorMsg;
+                    applyStatus("error", serverErr);
+                });
+            }
+
+            var hasFile = false;
+            var fileInputs = form.querySelectorAll('input[type="file"]');
+            fileInputs.forEach(function (input) {
+                if (input.files && input.files[0]) hasFile = true;
+            });
+
+            if (hasFile) {
                 var formData = new FormData();
                 Object.keys(payload).forEach(function (key) {
                     if (payload[key] !== undefined && payload[key] !== null && payload[key] !== "") {
                         formData.append(key, String(payload[key]));
                     }
                 });
-                (function () {
-                    var fileInputs = form.querySelectorAll('input[type="file"]');
-                    fileInputs.forEach(function (input) {
-                        if (input.files && input.files[0]) formData.append(input.name, input.files[0]);
-                    });
-                })();
+                fileInputs.forEach(function (input) {
+                    if (input.files && input.files[0]) formData.append(input.name, input.files[0]);
+                });
 
                 fetch(WEBHOOK_URL, {
                     method: "POST",
                     body: formData
                 })
-                    .then(function (res) {
-                        if (res.ok) {
-                            applyStatus("ok", successMsg);
-                            return;
-                        }
-                        applyStatus("error", errorMsg);
-                    })
+                    .then(handleResponse)
                     .catch(function () {
                         applyStatus("error", netErrorMsg);
                     })
-                    .finally(function () {
-                        restoreButton();
-                    });
+                    .finally(restoreButton);
             } else {
                 fetch(WEBHOOK_URL, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify(payload)
                 })
-                    .then(function (res) {
-                        if (res.ok) {
-                            applyStatus("ok", successMsg);
-                            return;
-                        }
-                        applyStatus("error", errorMsg);
-                    })
+                    .then(handleResponse)
                     .catch(function () {
                         applyStatus("error", netErrorMsg);
                     })
-                    .finally(function () {
-                        restoreButton();
-                    });
+                    .finally(restoreButton);
             }
         });
     }
