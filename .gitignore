@@ -8,6 +8,8 @@
 !/_headers
 !/changelogs/
 !/widgets/
+!/dashboard/
+!/workers/
 !/docs/
 
 # Ignore IDE metadata
